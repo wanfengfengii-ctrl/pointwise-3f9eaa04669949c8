@@ -2,7 +2,7 @@ from closing.eligibility import ClosingEligibility
 from closing.repository import BookEntry, BookRecord
 
 
-def assemble_book(round_id: str, eligibility: ClosingEligibility) -> BookRecord:
+def assemble_book(round_id: str, eligibility: ClosingEligibility, pause_correction=None) -> BookRecord:
     if eligibility.pending_ids:
         raise ValueError('the book still has unsettled submissions')
     entries = []
@@ -12,4 +12,4 @@ def assemble_book(round_id: str, eligibility: ClosingEligibility) -> BookRecord:
                 or receipt.received_beat != submission.received_beat):
             raise ValueError('the receipt does not match this intake record')
         entries.append(BookEntry(request.submission_id, request.manuscript_id, submission.received_beat, receipt))
-    return BookRecord(f'book-{round_id}', round_id, tuple(entries))
+    return BookRecord(f'book-{round_id}', round_id, tuple(entries), pause_correction)

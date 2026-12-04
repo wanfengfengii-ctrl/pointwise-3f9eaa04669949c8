@@ -17,6 +17,7 @@ class BookRecord:
     book_id: str
     round_id: str
     entries: tuple[BookEntry, ...]
+    pause_correction: dict | None = None
 
 
 def _book_from_row(row) -> BookRecord | None:
@@ -26,7 +27,9 @@ def _book_from_row(row) -> BookRecord | None:
     for entry in json.loads(row['entries']):
         receipt = FirstReceipt(**entry['receipt'])
         entries.append(BookEntry(entry['submission_id'], entry['manuscript_id'], entry['received_beat'], receipt))
-    return BookRecord(row['book_id'], row['round_id'], tuple(entries))
+    closure = row['pause_correction']
+    return BookRecord(row['book_id'], row['round_id'], tuple(entries),
+                      None if closure is None else json.loads(closure))
 
 
 class BookRepository:
@@ -39,6 +42,9 @@ class BookRepository:
                 entries TEXT NOT NULL
             )
         ''')
+        columns = {row['name'] for row in connection.execute('PRAGMA table_info(books)')}
+        if 'pause_correction' not in columns:
+            connection.execute('ALTER TABLE books ADD COLUMN pause_correction TEXT')
 
     @staticmethod
     def find_by_round(connection, round_id: str) -> BookRecord | None:
@@ -53,15 +59,19 @@ class BookRepository:
     @staticmethod
     def insert(connection, book: BookRecord) -> BookRecord:
         entries = json.dumps([asdict(entry) for entry in book.entries], ensure_ascii=False)
+        closure = None if book.pause_correction is None else json.dumps(book.pause_correction, ensure_ascii=False)
         connection.execute('''
-            INSERT INTO books (book_id, round_id, entries) VALUES (?, ?, ?)
-        ''', (book.book_id, book.round_id, entries))
+            INSERT INTO books (book_id, round_id, entries, pause_correction) VALUES (?, ?, ?, ?)
+        ''', (book.book_id, book.round_id, entries, closure))
         return book
 
 
 def book_view(book: BookRecord) -> dict:
-    return {
+    view = {
         'book_id': book.book_id,
         'round_id': book.round_id,
         'entries': [asdict(entry) for entry in book.entries],
     }
+    if book.pause_correction is not None:
+        view['pause_correction'] = book.pause_correction
+    return view

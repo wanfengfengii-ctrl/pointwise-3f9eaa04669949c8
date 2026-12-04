@@ -28,7 +28,9 @@ POST 使用 `Content-Type: application/json` 与表中所列字段，GET 使用�
 | `POST /submit_draft` | `round_id`, `submission_id`, `manuscript_id` | 原收稿拍及 `pending`、`on_time` 或 `late`。正式状态含 `receipt`。 |
 | `POST /resume_draft` | 与交稿相同 | 续办原单或复领已发首执。 |
 | `GET /judgment_status` | `submission_id` | 读取当前判定和既有首执。 |
-| `POST /seal_round` | `round_id` | 停止新收稿，有未结稿件时返回 `pending_ids`，结清后返回冻结册。 |
+| `POST /pause_correction` | `round_id`, `correction_id`, `seat`, `pause_id`, `resume_id` | 登记或续办误扣复核。`pending` 返 202，结案返 200。 |
+| `GET /pause_correction` | `correction_id` | 读取复核现状，状态口径同上。 |
+| `POST /seal_round` | `round_id` | 停止新收稿，有未结稿件时返回 `pending_ids`，复核未结时另列 `pending_correction_id`，结清后返回冻结册。 |
 | `GET /read_book` | `book_id` | 读取原册与严格按首次收稿顺位排列的条目。 |
 
 例如发送 `POST /open_round`，请求体为 `{"round_id":"R","opening_beat":0,"limit":3}`。拍源是持久的演练拍。另一个终端可执行 `python3 -B -m rounds.http advance --data-dir ./run R 2`，随后在第 2 拍用 `POST /press_button` 发送 `{"round_id":"R","seat":"lead","button_id":"L1","beat":2,"kind":"pause"}`。新动作必须发生在当前拍。同拍两席可分别改变状态。同拍重复请求按原号复领，同席另号变化则拒绝。轮次停收后仍可推进拍序和处理席端动作，以支持原件结清。
@@ -44,3 +46,7 @@ POST 使用 `Content-Type: application/json` 与表中所列字段，GET 使用�
 在原收稿窗口内，窗口长减已证暂停并集是有效用时上界，两席已证运行交集是下界。上界不超过限额立即签准时，下界超过限额立即签超时，其余待核。`receipt` 保存首次签发时的 `minimum_beats` 和 `maximum_beats`。相等时就是精确用时，已签范围在补报后原样复领。待核回复只含原交稿身份、原拍和状态。封册先停收，未清时返回完整待核清单且未分配册号。正式册包含 `book_id`、`round_id` 和 `entries`，每个条目保存原稿件、原收稿拍及首执。
 
 样例中领读席暂停 `[2,6)`，音响席暂停 `[4,8)`。第 8 拍收稿此前只有领读报告，限额 3 时先待核。第 12 拍音响报告到达后，原单以第 8 拍为截止，用时为 2 拍，签准时。随后封册、重开、原号读册和同参复领。样例输入与手算预期分别保存在 `examples/day.json` 和 `examples/day-expected.json`。
+
+## 误扣复核
+
+领读席误扣的暂停可按 `PAUSE_CORRECTION.md` 复核一次。`POST /pause_correction` 指定中心已确证的同席相邻暂停与恢复按键，核准后该席两次按键之间按运行计时，另一席的暂停仍参与并集扣时。服务以 `--policy` 公布统一口径（`correction_first` 或 `receipt_first`，默认 `correction_first`）。复核未结时封册回复列出 `pending_correction_id`，结清后册内保存 `pause_correction` 结案对象。`python3 -B -m examples.correction_day` 演示两种口径下从登记复核到封册的完整链路。

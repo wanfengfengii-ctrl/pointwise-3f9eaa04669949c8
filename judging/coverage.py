@@ -21,7 +21,7 @@ class WindowCoverage:
     seats: tuple[SeatCoverage, SeatCoverage]
 
 
-def _clip_facts(seat: str, start: int, end: int, facts: SeatFacts | None) -> SeatCoverage:
+def _clip_facts(seat: str, start: int, end: int, facts: SeatFacts | None, correction=None) -> SeatCoverage:
     if facts is None:
         return SeatCoverage(seat, start, (), ())
     through = min(end, facts.through)
@@ -31,6 +31,9 @@ def _clip_facts(seat: str, start: int, end: int, facts: SeatFacts | None) -> Sea
     for pause in facts.pauses:
         if pause.start >= through:
             break
+        if (correction is not None and seat == correction.seat
+                and pause.start == correction.pause_beat and pause.end == correction.resume_beat):
+            continue
         if cursor < pause.start:
             running.append((cursor, pause.start))
         cursor = min(through, pause.end)
@@ -40,12 +43,12 @@ def _clip_facts(seat: str, start: int, end: int, facts: SeatFacts | None) -> Sea
     return SeatCoverage(seat, through, tuple(pauses), tuple(running))
 
 
-def collect_coverage(connection, record: RoundRecord, received_beat: int) -> WindowCoverage:
+def collect_coverage(connection, record: RoundRecord, received_beat: int, correction=None) -> WindowCoverage:
     start = record.config.opening_beat
     if not start <= received_beat <= record.current_beat:
         raise ValueError('receipt window is outside its round')
     lead, sound = SEATS
     return WindowCoverage(start, received_beat, (
-        _clip_facts(lead, start, received_beat, read_delivered_evidence(connection, record, lead)),
-        _clip_facts(sound, start, received_beat, read_delivered_evidence(connection, record, sound)),
+        _clip_facts(lead, start, received_beat, read_delivered_evidence(connection, record, lead), correction),
+        _clip_facts(sound, start, received_beat, read_delivered_evidence(connection, record, sound), correction),
     ))

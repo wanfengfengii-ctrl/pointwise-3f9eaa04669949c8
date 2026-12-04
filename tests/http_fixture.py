@@ -32,14 +32,15 @@ def request(port, method, path, fields) -> HttpReply:
 
 
 class LiveService:
-    def __init__(self, directory):
+    def __init__(self, directory, policy='correction_first'):
         self.directory = Path(directory)
+        self.policy = policy
         self.held = set()
         self.server = None
         self.start()
 
     def start(self):
-        self.service = RoundService(self.directory, self._report_enabled)
+        self.service = RoundService(self.directory, self._report_enabled, self.policy)
         self.server = make_server(self.service, 0)
         self.thread = Thread(target=self.server.serve_forever, kwargs={'poll_interval': 0.02})
         self.thread.start()
@@ -128,10 +129,12 @@ class LiveService:
 
 
 class RecitalTestCase(unittest.TestCase):
+    policy = 'correction_first'
+
     def setUp(self):
         directory = TemporaryDirectory(prefix='recital-test-')
         self.addCleanup(directory.cleanup)
-        self.live = LiveService(directory.name)
+        self.live = LiveService(directory.name, self.policy)
         self.addCleanup(self.live.close)
 
     def assert_receipt(self, result, status, beat, minimum, maximum):

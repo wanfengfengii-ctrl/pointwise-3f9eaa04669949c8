@@ -2,6 +2,7 @@ import argparse
 import json
 from http.server import ThreadingHTTPServer
 
+from correction.review import POLICIES
 from rounds.http import RoundService, RoundServiceHandler
 
 
@@ -26,8 +27,10 @@ def main(argv=None):
     parser.add_argument("--host", choices=("127.0.0.1",), default="127.0.0.1")
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--data-dir", default="./run")
+    parser.add_argument("--policy", choices=POLICIES, default="correction_first")
     options = parser.parse_args(argv)
-    with make_runtime_server(RoundService(options.data_dir), options.port) as server:
+    with make_runtime_server(RoundService(options.data_dir, correction_policy=options.policy),
+                             options.port) as server:
         print(json.dumps({"port": server.server_port}), flush=True)
         try:
             server.serve_forever()

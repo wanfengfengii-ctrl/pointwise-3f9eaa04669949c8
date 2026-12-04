@@ -9,6 +9,11 @@ from urllib.parse import parse_qs, urlsplit
 from closing.readback import UnknownBook, read_book
 from closing.repository import BookRepository, book_view
 from closing.seal import seal_round
+from correction.repository import CorrectionRepository
+from correction.review import (
+    POLICIES, CorrectionConflict, UnconfirmedButton, UnknownButton, UnknownCorrection,
+    UnpairedButtons, correction_view, read_correction, register_or_process,
+)
 from desks.buttons import ButtonConflict, InvalidButtonTransition, press_button
 from desks.delivery import EvidenceConflict, accept_checkpoint, accept_notice
 from desks.evidence import build_checkpoint, seat_status
@@ -35,6 +40,9 @@ _ROUTES = {
     ('POST', '/submit_draft'): ('submit_draft', ('round_id', 'submission_id', 'manuscript_id')),
     ('POST', '/resume_draft'): ('resume_draft', ('round_id', 'submission_id', 'manuscript_id')),
     ('GET', '/judgment_status'): ('judgment_status', ('submission_id',)),
+    ('POST', '/pause_correction'): (
+        'pause_correction', ('round_id', 'correction_id', 'seat', 'pause_id', 'resume_id')),
+    ('GET', '/pause_correction'): ('read_pause_correction', ('correction_id',)),
     ('POST', '/seal_round'): ('seal_round', ('round_id',)),
     ('GET', '/read_book'): ('read_book', ('book_id',)),
 }
@@ -46,12 +54,17 @@ _ERRORS = {
     UnknownSeat: (404, 'unknown_seat'),
     UnknownSubmission: (404, 'unknown_submission'),
     UnknownBook: (404, 'unknown_book'),
+    UnknownCorrection: (404, 'unknown_correction'),
+    UnknownButton: (404, 'unknown_button'),
     RoundConfigConflict: (409, 'round_config_conflict'),
     ButtonConflict: (409, 'button_conflict'),
     InvalidButtonTransition: (409, 'invalid_button_transition'),
     EvidenceConflict: (409, 'evidence_conflict'),
     SubmissionConflict: (409, 'submission_conflict'),
     IntakeStopped: (409, 'intake_stopped'),
+    CorrectionConflict: (409, 'correction_conflict'),
+    UnconfirmedButton: (409, 'unconfirmed_button'),
+    UnpairedButtons: (409, 'unpaired_buttons'),
 }
 
 _MAX_BODY = 64 * 1024
@@ -70,15 +83,18 @@ def _round_view(record) -> dict:
 class RoundService:
     """Connects the local clocks, desk stores, and center receiving services."""
 
-    def __init__(self, directory, report_enabled=None):
+    def __init__(self, directory, report_enabled=None, correction_policy='correction_first'):
+        if correction_policy not in POLICIES:
+            raise ValueError(f'correction policy must be one of: {", ".join(POLICIES)}')
         directory = Path(directory)
         directory.mkdir(parents=True, exist_ok=True)
         self.center_path = directory / 'center.sqlite3'
         self.desk_paths = {seat: directory / f'{seat}.sqlite3' for seat in SEATS}
         self.report_enabled = report_enabled
+        self.correction_policy = correction_policy
         initialize_database(self.center_path, (
             RoundRepository, DeliveredEvidenceRepository, SubmissionRepository,
-            JudgmentRepository, BookRepository,
+            JudgmentRepository, CorrectionRepository, BookRepository,
         ))
         for path in self.desk_paths.values():
             initialize_database(path, (LocalDeskRepository,))
@@ -133,20 +149,34 @@ class RoundService:
     def submit_draft(self, round_id, submission_id, manuscript_id) -> dict:
         request = SubmissionRequest(round_id, submission_id, manuscript_id)
         with open_database(self.center_path) as center:
-            return judgment_view(submit_draft(center, request, self._refresh_evidence))
+            return judgment_view(submit_draft(center, request, self._refresh_evidence,
+                                              self.correction_policy))
 
     def resume_draft(self, round_id, submission_id, manuscript_id) -> dict:
         request = SubmissionRequest(round_id, submission_id, manuscript_id)
         with open_database(self.center_path) as center:
-            return judgment_view(resume_draft(center, request, self._refresh_evidence))
+            return judgment_view(resume_draft(center, request, self._refresh_evidence,
+                                              self.correction_policy))
 
     def judgment_status(self, submission_id) -> dict:
         with open_database(self.center_path) as center:
             return judgment_view(judgment_status(center, submission_id))
 
+    def pause_correction(self, round_id, correction_id, seat, pause_id, resume_id):
+        with open_database(self.center_path) as center, write_transaction(center):
+            record = register_or_process(center, round_id, correction_id, seat, pause_id, resume_id)
+        status = 202 if record.status == 'pending' else 200
+        return status, correction_view(record, self.correction_policy)
+
+    def read_pause_correction(self, correction_id):
+        with open_database(self.center_path) as center:
+            record = read_correction(center, correction_id)
+        status = 202 if record.status == 'pending' else 200
+        return status, correction_view(record, self.correction_policy)
+
     def seal_round(self, round_id) -> dict:
         with open_database(self.center_path) as center:
-            return seal_round(center, round_id)
+            return seal_round(center, round_id, self.correction_policy)
 
     def read_book(self, book_id) -> dict:
         with open_database(self.center_path) as center:
@@ -222,7 +252,10 @@ class RoundServiceHandler(BaseHTTPRequestHandler):
             status, code = _ERRORS.get(type(error), (400, 'invalid_request'))
             self._send_json(status, {'error': code, 'message': str(error)})
             return
-        self._send_json(200, result)
+        status = 200
+        if isinstance(result, tuple):
+            status, result = result
+        self._send_json(status, result)
 
 
 def make_handler(service: RoundService):
@@ -237,8 +270,8 @@ def make_server(service: RoundService, port: int) -> ThreadingHTTPServer:
     return ThreadingHTTPServer(('127.0.0.1', port), make_handler(service))
 
 
-def serve(directory, port: int) -> None:
-    with make_server(RoundService(directory), port) as server:
+def serve(directory, port: int, policy: str = 'correction_first') -> None:
+    with make_server(RoundService(directory, correction_policy=policy), port) as server:
         print(json.dumps({'port': server.server_port}), flush=True)
         try:
             server.serve_forever()
@@ -252,6 +285,7 @@ def main(argv=None) -> int:
     serving = commands.add_parser('serve')
     serving.add_argument('--data-dir', type=Path, required=True)
     serving.add_argument('--port', type=int, default=8765)
+    serving.add_argument('--policy', choices=POLICIES, default='correction_first')
     advancing = commands.add_parser('advance')
     advancing.add_argument('--data-dir', type=Path, required=True)
     advancing.add_argument('round_id')
@@ -259,7 +293,7 @@ def main(argv=None) -> int:
     arguments = parser.parse_args(argv)
     try:
         if arguments.command == 'serve':
-            serve(arguments.data_dir, arguments.port)
+            serve(arguments.data_dir, arguments.port, arguments.policy)
         else:
             state = RoundService(arguments.data_dir).advance(arguments.round_id, arguments.beat)
             print(json.dumps(state, ensure_ascii=False))

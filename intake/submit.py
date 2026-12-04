@@ -6,7 +6,8 @@ from rounds.repository import RoundRepository
 from rounds.storage import write_transaction
 
 
-def submit_draft(connection, request: SubmissionRequest, refresh_evidence):
+def submit_draft(connection, request: SubmissionRequest, refresh_evidence,
+                 policy: str = 'correction_first'):
     validate_submission_request(request)
     with write_transaction(connection):
         submission = SubmissionRepository.find(connection, request.submission_id)
@@ -16,4 +17,4 @@ def submit_draft(connection, request: SubmissionRequest, refresh_evidence):
             submission = SubmissionRepository.insert(connection, request, record.current_beat)
         else:
             require_same_request(submission.request, request)
-        return continue_submission(connection, submission, refresh_evidence)
+        return continue_submission(connection, submission, refresh_evidence, policy)
